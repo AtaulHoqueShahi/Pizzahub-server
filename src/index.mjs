@@ -8,7 +8,9 @@ import { toNodeHandler } from "better-auth/node";
 
 import connectDB from "./config/db.js";
 import menuRoutes from "./routes/menuRoutes.js";
+import userRoutes from "./routes/userRoutes.js";
 import { createAuth } from "./auth/auth.mjs";
+
 import {
   authenticate,
   authorize,
@@ -49,7 +51,6 @@ async function initializeServer() {
   const auth = createAuth(db, client);
 
   // Better Auth routes
-  // Keep this before express.json()
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
   app.use(express.json());
@@ -87,7 +88,7 @@ async function initializeServer() {
     }
   );
 
-  // Admin Only Test Route
+  // Admin Authorization Test
   app.get(
     "/api/admin-test",
     authenticate(db),
@@ -99,6 +100,24 @@ async function initializeServer() {
         user: req.user,
       });
     }
+  );
+
+  // User Management API
+  app.use(
+    "/api/users",
+    authenticate(db),
+    (req, res, next) => {
+      // Only the admin list route requires admin role.
+      if (
+        req.path === "/admin/all" &&
+        req.method === "GET"
+      ) {
+        return authorize("admin")(req, res, next);
+      }
+
+      next();
+    },
+    userRoutes
   );
 
   // Menu API
