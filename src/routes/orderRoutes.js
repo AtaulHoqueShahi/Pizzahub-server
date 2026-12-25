@@ -13,7 +13,17 @@ const ORDER_STATUSES = [
   "cancelled",
 ];
 
-// Admin-only middleware
+const VENDOR_ITEM_STATUSES = [
+  "pending",
+  "confirmed",
+  "preparing",
+  "ready_for_pickup",
+  "out_for_delivery",
+  "delivered",
+  "cancelled",
+];
+
+// Admin authorization
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== "admin") {
     return res.status(403).json({
@@ -25,7 +35,53 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Create a new order
+// Vendor authorization
+function requireVendor(req, res, next) {
+  if (!req.user || req.user.role !== "vendor") {
+    return res.status(403).json({
+      success: false,
+      message: "Vendor access required",
+    });
+  }
+
+  next();
+}
+
+// Format order for a specific vendor.
+// Never return another vendor's menu items.
+function formatVendorOrder(order, vendorId) {
+  const vendorItems = order.items.filter(
+    (item) => item.vendorId === vendorId
+  );
+
+  const vendorSubtotal = Number(
+    vendorItems
+      .reduce((total, item) => total + item.lineTotal, 0)
+      .toFixed(2)
+  );
+
+  return {
+    _id: order._id,
+    orderNumber: order.orderNumber,
+
+    items: vendorItems,
+
+    vendorSubtotal,
+
+    deliveryAddress: order.deliveryAddress,
+    contactPhone: order.contactPhone,
+    notes: order.notes,
+
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+  };
+}
+
+// =====================================================
+// CUSTOMER: CREATE ORDER
+// POST /api/orders
+// =====================================================
+
 router.post("/", async (req, res) => {
   try {
     const db = req.app.locals.db;
@@ -35,7 +91,7 @@ router.post("/", async (req, res) => {
       deliveryAddress,
       contactPhone,
       notes = "",
-    } = req.body;
+    } = req.body || {};
 
     if (!Array.isArray(items) || items.length === 0 || items.length > 20) {
       return res.status(400).json({
@@ -111,7 +167,7 @@ router.post("/", async (req, res) => {
       (id) => new ObjectId(id)
     );
 
-    // Get actual approved menu items from MongoDB
+    // Get approved menu items from MongoDB
     const menuItems = await db
       .collection("menuItems")
       .find({
@@ -127,7 +183,6 @@ router.post("/", async (req, res) => {
       });
     }
 
-    // Calculate prices on the server
     const menuMap = new Map(
       menuItems.map((item) => [item._id.toString(), item])
     );
@@ -147,12 +202,24 @@ router.post("/", async (req, res) => {
 
       orderItems.push({
         menuItemId: menuItem._id,
+
         itemName: menuItem.itemName,
         category: menuItem.category,
         location: menuItem.location,
+
+        // Vendor ownership comes from MongoDB,
+        // never from the client request.
+        vendorId: menuItem.vendorId || null,
+
+        // Each vendor manages their own item status.
+        vendorStatus: menuItem.vendorId ? "pending" : null,
+
         unitPrice,
         quantity,
-        lineTotal: Number((unitPrice * quantity).toFixed(2)),
+
+        lineTotal: Number(
+          (unitPrice * quantity).toFixed(2)
+        ),
       });
     }
 
@@ -167,6 +234,7 @@ router.post("/", async (req, res) => {
 
     const order = {
       _id: orderId,
+
       orderNumber: `PH-${orderId.toString().slice(-8).toUpperCase()}`,
 
       customerId: req.user.id,
@@ -206,7 +274,11 @@ router.post("/", async (req, res) => {
   }
 });
 
-// Get logged-in customer's orders
+// =====================================================
+// CUSTOMER: GET OWN ORDERS
+// GET /api/orders/my
+// =====================================================
+
 router.get("/my", async (req, res) => {
   try {
     const db = req.app.locals.db;
@@ -265,7 +337,167 @@ router.get("/my", async (req, res) => {
   }
 });
 
-// Admin: Get all orders
+// =====================================================
+// VENDOR: GET OWN ORDERS
+// GET /api/orders/vendor/my
+// =====================================================
+
+router.get("/vendor/my", requireVendor, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(
+      50,
+      Math.max(1, Number(req.query.limit) || 10)
+    );
+
+    const itemFilter = {
+      vendorId: req.user.id,
+    };
+
+    if (req.query.status) {
+      if (
+        !VENDOR_ITEM_STATUSES.includes(String(req.query.status))
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid vendor order status",
+        });
+      }
+
+      itemFilter.vendorStatus = String(req.query.status);
+    }
+
+    const filter = {
+      items: {
+        $elemMatch: itemFilter,
+      },
+    };
+
+    const ordersCollection = db.collection("orders");
+
+    const [orders, totalOrders] = await Promise.all([
+      ordersCollection
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+
+      ordersCollection.countDocuments(filter),
+    ]);
+
+    // Return only this vendor's items from each order.
+    const vendorOrders = orders.map((order) =>
+      formatVendorOrder(order, req.user.id)
+    );
+
+    return res.json({
+      success: true,
+      orders: vendorOrders,
+      pagination: {
+        page,
+        limit,
+        totalOrders,
+        totalPages: Math.ceil(totalOrders / limit),
+      },
+    });
+  } catch (error) {
+    console.error("Vendor orders error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load vendor orders",
+    });
+  }
+});
+
+// =====================================================
+// VENDOR: UPDATE OWN MENU ITEM ORDER STATUS
+// PATCH /api/orders/vendor/:orderId/items/:menuItemId/status
+// =====================================================
+
+router.patch(
+  "/vendor/:orderId/items/:menuItemId/status",
+  requireVendor,
+  async (req, res) => {
+    try {
+      const db = req.app.locals.db;
+
+      const { orderId, menuItemId } = req.params;
+      const { status } = req.body || {};
+
+      if (
+        !/^[a-fA-F0-9]{24}$/.test(orderId) ||
+        !/^[a-fA-F0-9]{24}$/.test(menuItemId)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order or menu item ID",
+        });
+      }
+
+      if (!VENDOR_ITEM_STATUSES.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid vendor order status",
+        });
+      }
+
+      // Match the order AND the vendor-owned menu item.
+      // A vendor cannot update another vendor's item.
+      const result = await db.collection("orders").updateOne(
+        {
+          _id: new ObjectId(orderId),
+
+          items: {
+            $elemMatch: {
+              menuItemId: new ObjectId(menuItemId),
+              vendorId: req.user.id,
+            },
+          },
+        },
+        {
+          $set: {
+            "items.$.vendorStatus": status,
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Order or your menu item was not found",
+        });
+      }
+
+      const updatedOrder = await db.collection("orders").findOne({
+        _id: new ObjectId(orderId),
+      });
+
+      return res.json({
+        success: true,
+        message: "Your item order status updated successfully",
+        order: formatVendorOrder(updatedOrder, req.user.id),
+      });
+    } catch (error) {
+      console.error("Vendor order update error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to update vendor order status",
+      });
+    }
+  }
+);
+
+// =====================================================
+// ADMIN: GET ALL ORDERS
+// GET /api/orders/admin/all
+// =====================================================
+
 router.get("/admin/all", requireAdmin, async (req, res) => {
   try {
     const db = req.app.locals.db;
@@ -309,12 +541,16 @@ router.get("/admin/all", requireAdmin, async (req, res) => {
   }
 });
 
-// Admin: Update order status
+// =====================================================
+// ADMIN: UPDATE GLOBAL ORDER STATUS
+// PATCH /api/orders/admin/:id/status
+// =====================================================
+
 router.patch("/admin/:id/status", requireAdmin, async (req, res) => {
   try {
     const db = req.app.locals.db;
     const { id } = req.params;
-    const { status } = req.body;
+    const { status } = req.body || {};
 
     if (!/^[a-fA-F0-9]{24}$/.test(id)) {
       return res.status(400).json({
@@ -366,7 +602,13 @@ router.patch("/admin/:id/status", requireAdmin, async (req, res) => {
   }
 });
 
-// Get a single order
+// =====================================================
+// CUSTOMER / ADMIN: GET SINGLE ORDER
+// GET /api/orders/:id
+// Keep this route AFTER specific routes such as /my,
+// /vendor/my and /admin/all.
+// =====================================================
+
 router.get("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
