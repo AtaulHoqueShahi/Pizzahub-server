@@ -3,6 +3,7 @@ import "dotenv/config";
 
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { jwt } from "better-auth/plugins";
 
 export function createAuth(db, client) {
   if (!process.env.BETTER_AUTH_SECRET) {
@@ -46,5 +47,7 @@ export function createAuth(db, client) {
         },
       },
     },
+
+    plugins: [jwt()],
   });
 }

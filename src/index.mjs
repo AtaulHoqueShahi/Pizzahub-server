@@ -1,4 +1,5 @@
-﻿import "dotenv/config";
+﻿
+import "dotenv/config";
 
 import express from "express";
 import cors from "cors";
@@ -8,6 +9,10 @@ import { toNodeHandler } from "better-auth/node";
 import connectDB from "./config/db.js";
 import menuRoutes from "./routes/menuRoutes.js";
 import { createAuth } from "./auth/auth.mjs";
+import {
+  authenticate,
+  authorize,
+} from "./middleware/authMiddleware.mjs";
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -43,17 +48,20 @@ async function initializeServer() {
 
   const auth = createAuth(db, client);
 
-  // Better Auth must be before express.json()
+  // Better Auth routes
+  // Keep this before express.json()
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
   app.use(express.json());
 
+  // Home route
   app.get("/", (req, res) => {
     res.json({
       message: "PizzaHub API is running!",
     });
   });
 
+  // Health check
   app.get("/api/health", (req, res) => {
     res.json({
       success: true,
@@ -63,10 +71,40 @@ async function initializeServer() {
     });
   });
 
-  // Existing Menu API
+  // JWT Protected Test Route
+  app.get(
+    "/api/protected-test",
+    authenticate(db),
+    (req, res) => {
+      res.json({
+        success: true,
+        message: "JWT authentication successful",
+        user: {
+          id: req.user.id,
+          role: req.user.role,
+        },
+      });
+    }
+  );
+
+  // Admin Only Test Route
+  app.get(
+    "/api/admin-test",
+    authenticate(db),
+    authorize("admin"),
+    (req, res) => {
+      res.json({
+        success: true,
+        message: "Admin authorization successful",
+        user: req.user,
+      });
+    }
+  );
+
+  // Menu API
   app.use("/api/menu", menuRoutes);
 
-  // Local development only
+  // Local development server
   if (process.env.VERCEL !== "1") {
     app.listen(port, () => {
       console.log(`Server running at http://localhost:${port}`);
