@@ -7,8 +7,13 @@ import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 
 import connectDB from "./config/db.js";
+
 import menuRoutes from "./routes/menuRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import orderRoutes from "./routes/orderRoutes.js";
+import vendorMenuRoutes from "./routes/vendorMenuRoutes.js";
+import adminMenuRoutes from "./routes/adminMenuRoutes.js";
+
 import { createAuth } from "./auth/auth.mjs";
 
 import {
@@ -107,7 +112,6 @@ async function initializeServer() {
     "/api/users",
     authenticate(db),
     (req, res, next) => {
-      // Only the admin list route requires admin role.
       if (
         req.path === "/admin/all" &&
         req.method === "GET"
@@ -120,8 +124,31 @@ async function initializeServer() {
     userRoutes
   );
 
-  // Menu API
+  // Public Menu API
   app.use("/api/menu", menuRoutes);
+
+  // Customer and Admin Order API
+  app.use(
+    "/api/orders",
+    authenticate(db),
+    orderRoutes
+  );
+
+  // Vendor Menu Management API
+  app.use(
+    "/api/vendor/menu",
+    authenticate(db),
+    authorize("vendor"),
+    vendorMenuRoutes
+  );
+
+  // Admin Menu Approval API
+  app.use(
+    "/api/admin/menu",
+    authenticate(db),
+    authorize("admin"),
+    adminMenuRoutes
+  );
 
   // Local development server
   if (process.env.VERCEL !== "1") {
