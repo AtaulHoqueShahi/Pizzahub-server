@@ -6,7 +6,6 @@ import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { jwt } from "better-auth/plugins";
 import nodemailer from "nodemailer";
 
-// Create SMTP transporter when credentials are configured.
 function createMailTransporter() {
   const {
     SMTP_HOST,
@@ -48,7 +47,6 @@ export function createAuth(db, client) {
     throw new Error("MongoDB database and client are required");
   }
 
-  // Google OAuth credentials
   const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
   const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
 
@@ -62,21 +60,26 @@ export function createAuth(db, client) {
     googleClientId && googleClientSecret
   );
 
+  const clientURL = (
+    process.env.CLIENT_URL ||
+    "https://pizzahub-tau.vercel.app"
+  ).replace(/\/$/, "");
+
+  const trustedOrigins = [
+    "http://localhost:3000",
+    clientURL,
+  ];
+
   if (googleConfigured) {
     console.log("[PizzaHub Auth] Google OAuth configured.");
+    console.log("[PizzaHub Auth] Google callback:", 
+      `${clientURL}/api/auth/callback/google`
+    );
   } else {
     console.warn(
       "[PizzaHub Auth] Google OAuth credentials are not configured."
     );
   }
-
-  const trustedOrigins = [
-    "http://localhost:3000",
-    "https://pizzahub-tau.vercel.app",
-    process.env.CLIENT_URL,
-  ]
-    .filter(Boolean)
-    .map((origin) => origin.replace(/\/$/, ""));
 
   return betterAuth({
     database: mongodbAdapter(db, { client }),
@@ -85,13 +88,16 @@ export function createAuth(db, client) {
     secret: process.env.BETTER_AUTH_SECRET,
     trustedOrigins,
 
-    // Enable Google only when both credentials exist.
     ...(googleConfigured
       ? {
           socialProviders: {
             google: {
               clientId: googleClientId,
               clientSecret: googleClientSecret,
+
+              // OAuth callback goes through the frontend proxy.
+              redirectURI: `${clientURL}/api/auth/callback/google`,
+
               prompt: "select_account",
             },
           },
@@ -101,7 +107,6 @@ export function createAuth(db, client) {
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
-
       resetPasswordTokenExpiresIn: 60 * 30,
       revokeSessionsOnPasswordReset: true,
 
@@ -116,7 +121,6 @@ export function createAuth(db, client) {
             console.log("\n[LOCAL ADMIN RESET LINK]");
             console.log(url);
             console.log("[END LOCAL ADMIN RESET LINK]\n");
-
             return;
           }
 
