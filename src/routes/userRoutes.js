@@ -1,4 +1,3 @@
-
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -12,7 +11,10 @@ function getUserObjectId(userId) {
   return new ObjectId(userId);
 }
 
-// Admin-only authorization
+// ==========================================
+// ADMIN-ONLY AUTHORIZATION
+// ==========================================
+
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== "admin") {
     return res.status(403).json({
@@ -24,7 +26,10 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// GET: Current user's profile
+// ==========================================
+// GET: CURRENT USER'S PROFILE
+// ==========================================
+
 router.get("/me", async (req, res) => {
   try {
     const userId = getUserObjectId(req.user.id);
@@ -81,7 +86,10 @@ router.get("/me", async (req, res) => {
   }
 });
 
-// PATCH: Update current user's profile
+// ==========================================
+// PATCH: UPDATE CURRENT USER'S PROFILE
+// ==========================================
+
 router.patch("/me", async (req, res) => {
   try {
     const userId = getUserObjectId(req.user.id);
@@ -93,7 +101,7 @@ router.patch("/me", async (req, res) => {
       });
     }
 
-    const { name, image } = req.body;
+    const { name, image } = req.body || {};
     const updateData = {};
 
     if (name !== undefined) {
@@ -144,6 +152,8 @@ router.patch("/me", async (req, res) => {
       });
     }
 
+    updateData.updatedAt = new Date();
+
     const result = await req.app.locals.db
       .collection("user")
       .findOneAndUpdate(
@@ -182,7 +192,10 @@ router.patch("/me", async (req, res) => {
   }
 });
 
-// GET: Admin only - View all users
+// ==========================================
+// GET: ADMIN ONLY - VIEW ALL USERS
+// ==========================================
+
 router.get("/admin/all", requireAdmin, async (req, res) => {
   try {
     const users = await req.app.locals.db
@@ -226,7 +239,10 @@ router.get("/admin/all", requireAdmin, async (req, res) => {
   }
 });
 
-// PATCH: Admin only - Change a customer's or vendor's role
+// ==========================================
+// PATCH: ADMIN ONLY - CHANGE CUSTOMER/VENDOR ROLE
+// ==========================================
+
 router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
   try {
     const targetUserId = getUserObjectId(req.params.userId);
@@ -264,7 +280,7 @@ router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
       });
     }
 
-    // Never allow an admin account to be changed through this endpoint.
+    // Never allow an admin account to be changed.
     if (targetUser.role === "admin") {
       return res.status(403).json({
         success: false,
@@ -294,6 +310,7 @@ router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
       {
         $set: {
           role: newRole,
+          updatedAt: new Date(),
         },
       }
     );
@@ -301,7 +318,8 @@ router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
     if (updateResult.matchedCount === 0) {
       return res.status(409).json({
         success: false,
-        message: "User role changed or could not be updated. Refresh and try again.",
+        message:
+          "User role changed or could not be updated. Refresh and try again.",
       });
     }
 
@@ -337,6 +355,118 @@ router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to update user role",
+    });
+  }
+});
+
+// ==========================================
+// GET: ADMIN ONLY - VIEW SUBSCRIPTION TRANSACTIONS
+// ==========================================
+
+router.get("/admin/transactions", requireAdmin, async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+
+    const transactions = await db
+      .collection("transactions")
+      .find({})
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .toArray();
+
+    // Convert vendor IDs into strings for lookup.
+    const vendorIdStrings = [
+      ...new Set(
+        transactions
+          .map((transaction) =>
+            transaction.vendorId
+              ? String(transaction.vendorId)
+              : null
+          )
+          .filter((id) => id && ObjectId.isValid(id))
+      ),
+    ];
+
+    const vendorObjectIds = vendorIdStrings.map(
+      (id) => new ObjectId(id)
+    );
+
+    // Fetch vendor information.
+    const vendors = vendorObjectIds.length
+      ? await db
+          .collection("user")
+          .find(
+            {
+              _id: {
+                $in: vendorObjectIds,
+              },
+            },
+            {
+              projection: {
+                name: 1,
+                email: 1,
+              },
+            }
+          )
+          .toArray()
+      : [];
+
+    const vendorMap = new Map(
+      vendors.map((vendor) => [
+        vendor._id.toString(),
+        vendor,
+      ])
+    );
+
+    const formattedTransactions = transactions.map(
+      (transaction) => {
+        const vendorId = transaction.vendorId
+          ? String(transaction.vendorId)
+          : "";
+
+        const vendor = vendorMap.get(vendorId);
+
+        return {
+          id: transaction._id.toString(),
+
+          vendorId,
+
+          vendorName: vendor?.name || "Unknown Vendor",
+
+          vendorEmail: vendor?.email || "Unavailable",
+
+          plan: transaction.plan || "premium",
+
+          amount: Number(transaction.amount || 0),
+
+          currency: (
+            transaction.currency || "usd"
+          ).toUpperCase(),
+
+          status:
+            transaction.status ||
+            transaction.paymentStatus ||
+            "unknown",
+
+          createdAt: transaction.createdAt || null,
+        };
+      }
+    );
+
+    return res.json({
+      success: true,
+      count: formattedTransactions.length,
+      transactions: formattedTransactions,
+    });
+  } catch (error) {
+    console.error(
+      "Admin transactions error:",
+      error.message
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve transactions",
     });
   }
 });
