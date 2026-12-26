@@ -1,16 +1,49 @@
-
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
 const router = express.Router();
 
-// GET: View pending menu submissions
+const USERS_COLLECTION = "user";
+const MENU_COLLECTION = "menuItems";
+
+function getUserObjectId(userId) {
+  if (!userId || !ObjectId.isValid(userId)) {
+    return null;
+  }
+
+  return new ObjectId(userId);
+}
+
+function isPremiumActive(user) {
+  if (
+    user.subscriptionPlan !== "premium" ||
+    !["active", "trialing"].includes(user.subscriptionStatus)
+  ) {
+    return false;
+  }
+
+  if (!user.subscriptionExpiresAt) {
+    return true;
+  }
+
+  const expiry = new Date(user.subscriptionExpiresAt);
+
+  return (
+    !Number.isNaN(expiry.getTime()) &&
+    expiry.getTime() > Date.now()
+  );
+}
+
+// ==========================================
+// GET: VIEW PENDING MENU SUBMISSIONS
+// ==========================================
+
 router.get("/pending", async (req, res) => {
   try {
     const db = req.app.locals.db;
 
     const items = await db
-      .collection("menuItems")
+      .collection(MENU_COLLECTION)
       .find({ status: "pending" })
       .sort({ createdAt: -1 })
       .toArray();
@@ -30,12 +63,15 @@ router.get("/pending", async (req, res) => {
   }
 });
 
-// PATCH: Approve or reject a menu submission
+// ==========================================
+// PATCH: APPROVE OR REJECT MENU SUBMISSION
+// ==========================================
+
 router.patch("/:id/status", async (req, res) => {
   try {
     const db = req.app.locals.db;
     const { id } = req.params;
-    const { status } = req.body;
+    const { status } = req.body || {};
 
     if (!/^[a-fA-F0-9]{24}$/.test(id)) {
       return res.status(400).json({
@@ -51,11 +87,82 @@ router.patch("/:id/status", async (req, res) => {
       });
     }
 
+    const menuItems = db.collection(MENU_COLLECTION);
+
+    const itemId = new ObjectId(id);
+
+    const pendingItem = await menuItems.findOne({
+      _id: itemId,
+      status: "pending",
+    });
+
+    if (!pendingItem) {
+      return res.status(404).json({
+        success: false,
+        message: "Pending menu item not found",
+      });
+    }
+
+    // ======================================
+    // CHECK VENDOR PLAN BEFORE APPROVAL
+    // ======================================
+
+    if (status === "approved") {
+      const vendorObjectId = getUserObjectId(
+        pendingItem.vendorId
+      );
+
+      if (!vendorObjectId) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid vendor account ID",
+        });
+      }
+
+      const vendor = await db
+        .collection(USERS_COLLECTION)
+        .findOne({
+          _id: vendorObjectId,
+          role: "vendor",
+        });
+
+      if (!vendor) {
+        return res.status(404).json({
+          success: false,
+          message: "Vendor account not found",
+        });
+      }
+
+      const premium = isPremiumActive(vendor);
+
+      if (!premium) {
+        // Count only currently approved menu items.
+        const approvedCount = await menuItems.countDocuments({
+          vendorId: pendingItem.vendorId,
+          status: "approved",
+        });
+
+        if (approvedCount >= 3) {
+          return res.status(403).json({
+            success: false,
+            message:
+              "Free plan allows only 3 approved menu items. This vendor must upgrade to Premium before publishing more items.",
+            approvedCount,
+            limit: 3,
+          });
+        }
+      }
+    }
+
+    // ======================================
+    // UPDATE APPROVAL STATUS
+    // ======================================
+
     const now = new Date();
 
-    const result = await db.collection("menuItems").updateOne(
+    const result = await menuItems.updateOne(
       {
-        _id: new ObjectId(id),
+        _id: itemId,
         status: "pending",
       },
       {
@@ -69,14 +176,15 @@ router.patch("/:id/status", async (req, res) => {
     );
 
     if (result.matchedCount === 0) {
-      return res.status(404).json({
+      return res.status(409).json({
         success: false,
-        message: "Pending menu item not found",
+        message:
+          "This menu item has already been reviewed. Refresh and try again.",
       });
     }
 
-    const updatedItem = await db.collection("menuItems").findOne({
-      _id: new ObjectId(id),
+    const updatedItem = await menuItems.findOne({
+      _id: itemId,
     });
 
     return res.json({
@@ -88,7 +196,7 @@ router.patch("/:id/status", async (req, res) => {
       menuItem: updatedItem,
     });
   } catch (error) {
-    console.error("Menu review error:", error.message);
+    console.error("Menu review error:", error);
 
     return res.status(500).json({
       success: false,

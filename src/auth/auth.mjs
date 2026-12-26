@@ -19,7 +19,6 @@ function createMailTransporter() {
     console.error(
       "[PizzaHub Email] SMTP configuration is incomplete."
     );
-
     return null;
   }
 
@@ -48,7 +47,8 @@ export function createAuth(db, client) {
   }
 
   const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
-  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+  const googleClientSecret =
+    process.env.GOOGLE_CLIENT_SECRET?.trim();
 
   if (Boolean(googleClientId) !== Boolean(googleClientSecret)) {
     throw new Error(
@@ -72,12 +72,9 @@ export function createAuth(db, client) {
 
   if (googleConfigured) {
     console.log("[PizzaHub Auth] Google OAuth configured.");
-    console.log("[PizzaHub Auth] Google callback:", 
+    console.log(
+      "[PizzaHub Auth] Google callback:",
       `${clientURL}/api/auth/callback/google`
-    );
-  } else {
-    console.warn(
-      "[PizzaHub Auth] Google OAuth credentials are not configured."
     );
   }
 
@@ -94,10 +91,7 @@ export function createAuth(db, client) {
             google: {
               clientId: googleClientId,
               clientSecret: googleClientSecret,
-
-              // OAuth callback goes through the frontend proxy.
               redirectURI: `${clientURL}/api/auth/callback/google`,
-
               prompt: "select_account",
             },
           },
@@ -127,7 +121,7 @@ export function createAuth(db, client) {
           const transporter = createMailTransporter();
 
           if (!transporter) {
-            return;
+            throw new Error("SMTP transporter could not be created.");
           }
 
           const from =
@@ -139,13 +133,16 @@ export function createAuth(db, client) {
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;");
 
-          void transporter
-            .sendMail({
-              from: `PizzaHub <${from}>`,
-              to: user.email,
-              subject: "Reset Your PizzaHub Password",
+          await transporter.verify();
 
-              text: `
+          console.log("[PizzaHub Email] SMTP connection verified.");
+
+          const info = await transporter.sendMail({
+            from: `PizzaHub <${from}>`,
+            to: user.email,
+            subject: "Reset Your PizzaHub Password",
+
+            text: `
 Hello,
 
 We received a request to reset your PizzaHub password.
@@ -160,63 +157,65 @@ If you did not request this password reset,
 you can safely ignore this email.
 
 PizzaHub Team
-              `,
+            `,
 
-              html: `
-                <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:30px;color:#292524;">
-                  <h1 style="color:#7f1d1d;">PizzaHub</h1>
+            html: `
+              <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;padding:30px;color:#292524;">
+                <h1 style="color:#7f1d1d;">PizzaHub</h1>
 
-                  <h2>Password Reset Request</h2>
+                <h2>Password Reset Request</h2>
 
-                  <p>
-                    We received a request to reset your PizzaHub password.
-                  </p>
+                <p>
+                  We received a request to reset your PizzaHub password.
+                </p>
 
-                  <p>
-                    Click the button below to create a new password.
-                  </p>
+                <p>
+                  Click the button below to create a new password.
+                </p>
 
-                  <p style="margin:30px 0;">
-                    <a
-                      href="${safeUrl}"
-                      style="background:#991b1b;color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:bold;"
-                    >
-                      Reset My Password
-                    </a>
-                  </p>
+                <p style="margin:30px 0;">
+                  <a
+                    href="${safeUrl}"
+                    style="background:#991b1b;color:white;padding:14px 24px;border-radius:10px;text-decoration:none;font-weight:bold;"
+                  >
+                    Reset My Password
+                  </a>
+                </p>
 
-                  <p style="font-size:14px;color:#78716c;">
-                    This link expires in 30 minutes.
-                  </p>
+                <p style="font-size:14px;color:#78716c;">
+                  This link expires in 30 minutes.
+                </p>
 
-                  <p style="font-size:14px;color:#78716c;">
-                    If you did not request this reset, you can ignore this email.
-                  </p>
+                <p style="font-size:14px;color:#78716c;">
+                  If you did not request this reset, you can ignore this email.
+                </p>
 
-                  <hr style="border:none;border-top:1px solid #eee;margin:25px 0;" />
+                <hr style="border:none;border-top:1px solid #eee;margin:25px 0;" />
 
-                  <p style="font-size:13px;color:#78716c;">
-                    PizzaHub Team
-                  </p>
-                </div>
-              `,
-            })
-            .then(() => {
-              console.log(
-                `[PizzaHub Email] Password reset email queued for ${user.email}`
-              );
-            })
-            .catch((error) => {
-              console.error(
-                "[PizzaHub Email] Failed to send reset email:",
-                error.message
-              );
-            });
+                <p style="font-size:13px;color:#78716c;">
+                  PizzaHub Team
+                </p>
+              </div>
+            `,
+          });
+
+          console.log(
+            "[PizzaHub Email] Password reset email sent.",
+            {
+              messageId: info.messageId,
+              accepted: info.accepted.length,
+              rejected: info.rejected.length,
+            }
+          );
+
+          await transporter.close();
         } catch (error) {
           console.error(
-            "[PizzaHub Email] Reset email error:",
+            "[PizzaHub Email] Failed to send reset email:",
             error.message
           );
+
+          throw error;
         }
       },
     },

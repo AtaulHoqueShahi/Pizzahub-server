@@ -71,31 +71,32 @@ function validateMenuData(data) {
     return "Provide between 1 and 20 valid ingredients";
   }
 
-  // Image URL is optional.
-  if (imageUrl !== undefined && imageUrl !== "") {
+  // ImgBB image is required.
+  if (
+    typeof imageUrl !== "string" ||
+    !imageUrl.trim() ||
+    imageUrl.length > 2048
+  ) {
+    return "Pizza image is required. Please upload an image.";
+  }
+
+  try {
+    const parsedUrl = new URL(imageUrl.trim());
+
+    const hostname = parsedUrl.hostname.toLowerCase();
+
+    const validHost =
+      hostname === "ibb.co" ||
+      hostname.endsWith(".ibb.co");
+
     if (
-      typeof imageUrl !== "string" ||
-      imageUrl.length > 2048
+      parsedUrl.protocol !== "https:" ||
+      !validHost
     ) {
-      return "Invalid image URL";
+      return "Please upload a valid ImgBB image";
     }
-
-    try {
-      const parsedUrl = new URL(imageUrl);
-
-      const validHost =
-        parsedUrl.hostname === "ibb.co" ||
-        parsedUrl.hostname.endsWith(".ibb.co");
-
-      if (
-        parsedUrl.protocol !== "https:" ||
-        !validHost
-      ) {
-        return "Please provide a valid ImgBB image URL";
-      }
-    } catch {
-      return "Invalid image URL";
-    }
+  } catch {
+    return "Invalid image URL";
   }
 
   return null;
@@ -109,7 +110,7 @@ function sanitizeMenuData(data) {
     location: data.location.trim(),
     description: data.description.trim(),
     ingredients: data.ingredients.map((item) => item.trim()),
-    imageUrl: data.imageUrl?.trim() || "",
+    imageUrl: data.imageUrl.trim(),
   };
 }
 
