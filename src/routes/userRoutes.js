@@ -12,6 +12,18 @@ function getUserObjectId(userId) {
   return new ObjectId(userId);
 }
 
+// Admin-only authorization
+function requireAdmin(req, res, next) {
+  if (!req.user || req.user.role !== "admin") {
+    return res.status(403).json({
+      success: false,
+      message: "Admin access required",
+    });
+  }
+
+  next();
+}
+
 // GET: Current user's profile
 router.get("/me", async (req, res) => {
   try {
@@ -82,7 +94,6 @@ router.patch("/me", async (req, res) => {
     }
 
     const { name, image } = req.body;
-
     const updateData = {};
 
     if (name !== undefined) {
@@ -112,9 +123,7 @@ router.patch("/me", async (req, res) => {
         try {
           const imageURL = new URL(image);
 
-          if (
-            !["http:", "https:"].includes(imageURL.protocol)
-          ) {
+          if (!["http:", "https:"].includes(imageURL.protocol)) {
             throw new Error("Invalid image URL");
           }
         } catch {
@@ -174,7 +183,7 @@ router.patch("/me", async (req, res) => {
 });
 
 // GET: Admin only - View all users
-router.get("/admin/all", async (req, res) => {
+router.get("/admin/all", requireAdmin, async (req, res) => {
   try {
     const users = await req.app.locals.db
       .collection("user")
@@ -213,6 +222,121 @@ router.get("/admin/all", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to retrieve users",
+    });
+  }
+});
+
+// PATCH: Admin only - Change a customer's or vendor's role
+router.patch("/admin/:userId/role", requireAdmin, async (req, res) => {
+  try {
+    const targetUserId = getUserObjectId(req.params.userId);
+
+    if (!targetUserId) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid user ID",
+      });
+    }
+
+    const { role } = req.body || {};
+
+    if (
+      typeof role !== "string" ||
+      !["customer", "vendor"].includes(role.trim().toLowerCase())
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Role must be either customer or vendor",
+      });
+    }
+
+    const newRole = role.trim().toLowerCase();
+    const usersCollection = req.app.locals.db.collection("user");
+
+    const targetUser = await usersCollection.findOne({
+      _id: targetUserId,
+    });
+
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    // Never allow an admin account to be changed through this endpoint.
+    if (targetUser.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Admin accounts cannot be changed through this endpoint",
+      });
+    }
+
+    if (
+      targetUser.role !== undefined &&
+      !["customer", "vendor"].includes(targetUser.role)
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: "This user's current role cannot be changed",
+      });
+    }
+
+    const updateResult = await usersCollection.updateOne(
+      {
+        _id: targetUserId,
+        $or: [
+          { role: "customer" },
+          { role: "vendor" },
+          { role: { $exists: false } },
+        ],
+      },
+      {
+        $set: {
+          role: newRole,
+        },
+      }
+    );
+
+    if (updateResult.matchedCount === 0) {
+      return res.status(409).json({
+        success: false,
+        message: "User role changed or could not be updated. Refresh and try again.",
+      });
+    }
+
+    const updatedUser = await usersCollection.findOne(
+      { _id: targetUserId },
+      {
+        projection: {
+          _id: 1,
+          name: 1,
+          email: 1,
+          image: 1,
+          role: 1,
+          createdAt: 1,
+        },
+      }
+    );
+
+    return res.json({
+      success: true,
+      message: `User role updated to ${newRole} successfully`,
+      user: {
+        id: updatedUser._id.toString(),
+        name: updatedUser.name,
+        email: updatedUser.email,
+        image: updatedUser.image || null,
+        role: updatedUser.role,
+        createdAt: updatedUser.createdAt || null,
+      },
+    });
+  } catch (error) {
+    console.error("Change user role error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update user role",
     });
   }
 });
