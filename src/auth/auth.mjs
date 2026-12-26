@@ -48,6 +48,28 @@ export function createAuth(db, client) {
     throw new Error("MongoDB database and client are required");
   }
 
+  // Google OAuth credentials
+  const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+
+  if (Boolean(googleClientId) !== Boolean(googleClientSecret)) {
+    throw new Error(
+      "Both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured together."
+    );
+  }
+
+  const googleConfigured = Boolean(
+    googleClientId && googleClientSecret
+  );
+
+  if (googleConfigured) {
+    console.log("[PizzaHub Auth] Google OAuth configured.");
+  } else {
+    console.warn(
+      "[PizzaHub Auth] Google OAuth credentials are not configured."
+    );
+  }
+
   const trustedOrigins = [
     "http://localhost:3000",
     "https://pizzahub-tau.vercel.app",
@@ -63,19 +85,28 @@ export function createAuth(db, client) {
     secret: process.env.BETTER_AUTH_SECRET,
     trustedOrigins,
 
+    // Enable Google only when both credentials exist.
+    ...(googleConfigured
+      ? {
+          socialProviders: {
+            google: {
+              clientId: googleClientId,
+              clientSecret: googleClientSecret,
+              prompt: "select_account",
+            },
+          },
+        }
+      : {}),
+
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
 
-      // Reset token expires after 30 minutes.
       resetPasswordTokenExpiresIn: 60 * 30,
-
-      // Revoke existing sessions after successful reset.
       revokeSessionsOnPasswordReset: true,
 
       sendResetPassword: async ({ user, url }) => {
         try {
-          // Local-only recovery for the designated admin.
           const isLocalRecovery =
             process.env.NODE_ENV !== "production" &&
             process.env.ALLOW_LOCAL_ADMIN_RECOVERY === "true" &&
@@ -89,7 +120,6 @@ export function createAuth(db, client) {
             return;
           }
 
-          // Normal SMTP email delivery.
           const transporter = createMailTransporter();
 
           if (!transporter) {
