@@ -1,3 +1,4 @@
+
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -88,7 +89,6 @@ router.patch("/:id/status", async (req, res) => {
     }
 
     const menuItems = db.collection(MENU_COLLECTION);
-
     const itemId = new ObjectId(id);
 
     const pendingItem = await menuItems.findOne({
@@ -136,10 +136,11 @@ router.patch("/:id/status", async (req, res) => {
       const premium = isPremiumActive(vendor);
 
       if (!premium) {
-        // Count only currently approved menu items.
+        // Demo items are excluded from vendor limits.
         const approvedCount = await menuItems.countDocuments({
           vendorId: pendingItem.vendorId,
           status: "approved",
+          isDemo: { $ne: true },
         });
 
         if (approvedCount >= 3) {

@@ -1,3 +1,4 @@
+
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -82,7 +83,6 @@ function validateMenuData(data) {
 
   try {
     const parsedUrl = new URL(imageUrl.trim());
-
     const hostname = parsedUrl.hostname.toLowerCase();
 
     const validHost =
@@ -164,13 +164,8 @@ router.post("/", async (req, res) => {
 
     const menuItem = {
       ...sanitizeMenuData(req.body),
-
-      // Ownership comes from authenticated user.
       vendorId: req.user.id,
-
-      // New menu items require admin approval.
       status: "pending",
-
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -230,8 +225,6 @@ router.patch("/:id", async (req, res) => {
       {
         $set: {
           ...sanitizeMenuData(req.body),
-
-          // Any edit requires a fresh admin review.
           status: "pending",
           updatedAt: new Date(),
         },
