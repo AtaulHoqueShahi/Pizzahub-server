@@ -1,5 +1,4 @@
-﻿
-import "dotenv/config";
+﻿import "dotenv/config";
 
 import express from "express";
 import cors from "cors";
@@ -13,6 +12,9 @@ import userRoutes from "./routes/userRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
 import vendorMenuRoutes from "./routes/vendorMenuRoutes.js";
 import adminMenuRoutes from "./routes/adminMenuRoutes.js";
+import subscriptionRoutes from "./routes/subscriptionRoutes.js";
+import stripeWebhook from "./routes/stripeWebhook.js";
+import uploadRoutes from "./routes/uploadRoutes.js";
 
 import { createAuth } from "./auth/auth.mjs";
 
@@ -58,6 +60,10 @@ async function initializeServer() {
   // Better Auth routes
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
+  // Stripe Webhook must be registered before express.json()
+  app.use("/api/stripe/webhook", stripeWebhook);
+
+  // JSON body parser for other APIs
   app.use(express.json());
 
   // Home route
@@ -140,6 +146,22 @@ async function initializeServer() {
     authenticate(db),
     authorize("vendor"),
     vendorMenuRoutes
+  );
+
+  // Vendor Image Upload API
+  app.use(
+    "/api/vendor/upload-image",
+    authenticate(db),
+    authorize("vendor"),
+    uploadRoutes
+  );
+
+  // Vendor Premium Subscription API
+  app.use(
+    "/api/vendor/subscription",
+    authenticate(db),
+    authorize("vendor"),
+    subscriptionRoutes
   );
 
   // Admin Menu Approval API

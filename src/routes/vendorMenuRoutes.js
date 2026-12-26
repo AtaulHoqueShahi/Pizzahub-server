@@ -1,4 +1,3 @@
-
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -14,6 +13,7 @@ function validateMenuData(data) {
     location,
     description,
     ingredients,
+    imageUrl,
   } = data;
 
   if (
@@ -21,7 +21,7 @@ function validateMenuData(data) {
     itemName.trim().length < 3 ||
     itemName.trim().length > 80
   ) {
-    return "Item name must contain 3–80 characters";
+    return "Item name must contain 3-80 characters";
   }
 
   if (
@@ -54,7 +54,7 @@ function validateMenuData(data) {
     description.trim().length < 10 ||
     description.trim().length > 1000
   ) {
-    return "Description must contain 10–1000 characters";
+    return "Description must contain 10-1000 characters";
   }
 
   if (
@@ -71,6 +71,33 @@ function validateMenuData(data) {
     return "Provide between 1 and 20 valid ingredients";
   }
 
+  // Image URL is optional.
+  if (imageUrl !== undefined && imageUrl !== "") {
+    if (
+      typeof imageUrl !== "string" ||
+      imageUrl.length > 2048
+    ) {
+      return "Invalid image URL";
+    }
+
+    try {
+      const parsedUrl = new URL(imageUrl);
+
+      const validHost =
+        parsedUrl.hostname === "ibb.co" ||
+        parsedUrl.hostname.endsWith(".ibb.co");
+
+      if (
+        parsedUrl.protocol !== "https:" ||
+        !validHost
+      ) {
+        return "Please provide a valid ImgBB image URL";
+      }
+    } catch {
+      return "Invalid image URL";
+    }
+  }
+
   return null;
 }
 
@@ -82,10 +109,14 @@ function sanitizeMenuData(data) {
     location: data.location.trim(),
     description: data.description.trim(),
     ingredients: data.ingredients.map((item) => item.trim()),
+    imageUrl: data.imageUrl?.trim() || "",
   };
 }
 
-// GET: Vendor's own menu items
+// ==========================================
+// GET: VENDOR'S OWN MENU ITEMS
+// ==========================================
+
 router.get("/my", async (req, res) => {
   try {
     const db = req.app.locals.db;
@@ -113,12 +144,15 @@ router.get("/my", async (req, res) => {
   }
 });
 
-// POST: Add a new menu item
+// ==========================================
+// POST: ADD A NEW MENU ITEM
+// ==========================================
+
 router.post("/", async (req, res) => {
   try {
     const db = req.app.locals.db;
 
-    const validationError = validateMenuData(req.body);
+    const validationError = validateMenuData(req.body || {});
 
     if (validationError) {
       return res.status(400).json({
@@ -130,11 +164,10 @@ router.post("/", async (req, res) => {
     const menuItem = {
       ...sanitizeMenuData(req.body),
 
-      // Ownership always comes from the authenticated user.
-      // Never trust vendorId sent by the client.
+      // Ownership comes from authenticated user.
       vendorId: req.user.id,
 
-      // New vendor items require admin approval.
+      // New menu items require admin approval.
       status: "pending",
 
       createdAt: new Date(),
@@ -163,7 +196,10 @@ router.post("/", async (req, res) => {
   }
 });
 
-// PATCH: Update a vendor's own menu item
+// ==========================================
+// PATCH: UPDATE A VENDOR'S OWN MENU ITEM
+// ==========================================
+
 router.patch("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
@@ -176,7 +212,7 @@ router.patch("/:id", async (req, res) => {
       });
     }
 
-    const validationError = validateMenuData(req.body);
+    const validationError = validateMenuData(req.body || {});
 
     if (validationError) {
       return res.status(400).json({
@@ -230,7 +266,10 @@ router.patch("/:id", async (req, res) => {
   }
 });
 
-// DELETE: Delete a vendor's own menu item
+// ==========================================
+// DELETE: DELETE A VENDOR'S OWN MENU ITEM
+// ==========================================
+
 router.delete("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
