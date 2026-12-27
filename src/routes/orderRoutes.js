@@ -34,11 +34,75 @@ const STATUS_PRIORITY = {
 };
 
 // =====================================================
-// ADMIN AUTHORIZATION
+// DATE HELPERS
 // =====================================================
 
+function isValidDateString(value) {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
+
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+function getTodayInBangladesh() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const values = {};
+
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      values[part.type] = part.value;
+    }
+  }
+
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+// =====================================================
+// AUTHORIZATION
+// =====================================================
+
+function requireCustomer(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required",
+    });
+  }
+
+  if (req.user.role !== "customer") {
+    return res.status(403).json({
+      success: false,
+      message: "Customer access required",
+    });
+  }
+
+  next();
+}
+
 function requireAdmin(req, res, next) {
-  if (!req.user || req.user.role !== "admin") {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required",
+    });
+  }
+
+  if (req.user.role !== "admin") {
     return res.status(403).json({
       success: false,
       message: "Admin access required",
@@ -48,12 +112,15 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// =====================================================
-// VENDOR AUTHORIZATION
-// =====================================================
-
 function requireVendor(req, res, next) {
-  if (!req.user || req.user.role !== "vendor") {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required",
+    });
+  }
+
+  if (req.user.role !== "vendor") {
     return res.status(403).json({
       success: false,
       message: "Vendor access required",
@@ -72,7 +139,6 @@ function calculateOrderStatus(items, currentStatus = "pending") {
     (item) => item.vendorId
   );
 
-  // Preserve existing status if there are no vendor items.
   if (vendorItems.length === 0) {
     return currentStatus;
   }
@@ -87,14 +153,10 @@ function calculateOrderStatus(items, currentStatus = "pending") {
     (status) => status !== "cancelled"
   );
 
-  // Cancel the overall order only when all vendor items
-  // have been cancelled.
   if (activeStatuses.length === 0) {
     return "cancelled";
   }
 
-  // The least advanced active item determines
-  // the overall customer order status.
   return activeStatuses.reduce((slowest, current) => {
     return STATUS_PRIORITY[current] < STATUS_PRIORITY[slowest]
       ? current
@@ -108,7 +170,7 @@ function calculateOrderStatus(items, currentStatus = "pending") {
 
 function formatVendorOrder(order, vendorId) {
   const vendorItems = order.items.filter(
-    (item) => item.vendorId === vendorId
+    (item) => String(item.vendorId) === String(vendorId)
   );
 
   const vendorSubtotal = Number(
@@ -123,6 +185,7 @@ function formatVendorOrder(order, vendorId) {
     status: order.status,
     items: vendorItems,
     vendorSubtotal,
+    deliveryDate: order.deliveryDate,
     deliveryAddress: order.deliveryAddress,
     contactPhone: order.contactPhone,
     notes: order.notes,
@@ -136,12 +199,13 @@ function formatVendorOrder(order, vendorId) {
 // POST /api/orders
 // =====================================================
 
-router.post("/", async (req, res) => {
+router.post("/", requireCustomer, async (req, res) => {
   try {
     const db = req.app.locals.db;
 
     const {
       items,
+      deliveryDate,
       deliveryAddress,
       contactPhone,
       notes = "",
@@ -155,6 +219,21 @@ router.post("/", async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Add between 1 and 20 menu items",
+      });
+    }
+
+    // Validate delivery date.
+    if (!isValidDateString(deliveryDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide a valid delivery date",
+      });
+    }
+
+    if (deliveryDate < getTodayInBangladesh()) {
+      return res.status(400).json({
+        success: false,
+        message: "Delivery date cannot be in the past",
       });
     }
 
@@ -181,7 +260,7 @@ router.post("/", async (req, res) => {
 
     if (
       typeof notes !== "string" ||
-      notes.length > 500
+      notes.trim().length > 500
     ) {
       return res.status(400).json({
         success: false,
@@ -194,6 +273,7 @@ router.post("/", async (req, res) => {
 
     for (const item of items) {
       if (
+        !item ||
         typeof item.menuItemId !== "string" ||
         !/^[a-fA-F0-9]{24}$/.test(item.menuItemId) ||
         !Number.isInteger(item.quantity) ||
@@ -241,6 +321,34 @@ router.post("/", async (req, res) => {
       });
     }
 
+    // Prevent duplicate active orders for the same
+    // customer, menu item, and delivery date.
+    const existingDuplicateOrder = await db
+      .collection("orders")
+      .findOne({
+        customerId: req.user.id,
+        deliveryDate,
+        status: {
+          $nin: ["cancelled", "delivered"],
+        },
+        items: {
+          $elemMatch: {
+            menuItemId: { $in: menuItemIds },
+          },
+        },
+      });
+
+    if (existingDuplicateOrder) {
+      return res.status(409).json({
+        success: false,
+        message:
+          `You already have an active order for one or more ` +
+          `of these pizzas on ${deliveryDate}.`,
+        existingOrderNumber:
+          existingDuplicateOrder.orderNumber,
+      });
+    }
+
     const menuMap = new Map(
       menuItems.map((item) => [
         item._id.toString(),
@@ -271,11 +379,9 @@ router.post("/", async (req, res) => {
         category: menuItem.category,
         location: menuItem.location,
 
-        // Vendor ownership comes from MongoDB,
-        // never from the client request.
+        // Vendor ownership comes from MongoDB.
         vendorId: menuItem.vendorId || null,
 
-        // Each vendor manages their own item status.
         vendorStatus: menuItem.vendorId
           ? "pending"
           : null,
@@ -316,6 +422,7 @@ router.post("/", async (req, res) => {
       subtotal,
       total: subtotal,
 
+      deliveryDate,
       deliveryAddress: deliveryAddress.trim(),
       contactPhone: contactPhone.trim(),
       notes: notes.trim(),
@@ -351,7 +458,7 @@ router.post("/", async (req, res) => {
 // GET /api/orders/my
 // =====================================================
 
-router.get("/my", async (req, res) => {
+router.get("/my", requireCustomer, async (req, res) => {
   try {
     const db = req.app.locals.db;
 
@@ -418,6 +525,107 @@ router.get("/my", async (req, res) => {
 });
 
 // =====================================================
+// CUSTOMER: CANCEL OWN PENDING ORDER
+// PATCH /api/orders/:id/cancel
+// =====================================================
+
+router.patch(
+  "/:id/cancel",
+  requireCustomer,
+  async (req, res) => {
+    try {
+      const db = req.app.locals.db;
+      const { id } = req.params;
+
+      if (!/^[a-fA-F0-9]{24}$/.test(id)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+      }
+
+      const ordersCollection = db.collection("orders");
+      const orderObjectId = new ObjectId(id);
+
+      const order = await ordersCollection.findOne({
+        _id: orderObjectId,
+      });
+
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Order not found",
+        });
+      }
+
+      if (order.customerId !== req.user.id) {
+        return res.status(403).json({
+          success: false,
+          message: "You cannot cancel this order",
+        });
+      }
+
+      if (order.status !== "pending") {
+        return res.status(409).json({
+          success: false,
+          message: "Only pending orders can be cancelled",
+        });
+      }
+
+      const result = await ordersCollection.updateOne(
+        {
+          _id: orderObjectId,
+          customerId: req.user.id,
+          status: "pending",
+        },
+        {
+          $set: {
+            status: "cancelled",
+            updatedAt: new Date(),
+            "items.$[vendorItem].vendorStatus": "cancelled",
+          },
+        },
+        {
+          arrayFilters: [
+            {
+              "vendorItem.vendorId": {
+                $exists: true,
+                $ne: null,
+              },
+            },
+          ],
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This order can no longer be cancelled",
+        });
+      }
+
+      const updatedOrder = await ordersCollection.findOne({
+        _id: orderObjectId,
+      });
+
+      return res.json({
+        success: true,
+        message: "Order cancelled successfully",
+        order: updatedOrder,
+      });
+    } catch (error) {
+      console.error("Cancel order error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to cancel order",
+      });
+    }
+  }
+);
+
+// =====================================================
 // VENDOR: GET OWN ORDERS
 // GET /api/orders/vendor/my
 // =====================================================
@@ -477,7 +685,6 @@ router.get(
         ordersCollection.countDocuments(filter),
       ]);
 
-      // Return only this vendor's items.
       const vendorOrders = orders.map((order) =>
         formatVendorOrder(order, req.user.id)
       );
@@ -540,11 +747,9 @@ router.patch(
       const orderObjectId = new ObjectId(orderId);
       const menuItemObjectId = new ObjectId(menuItemId);
 
-      // Update only the matching vendor-owned menu item.
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
-
           items: {
             $elemMatch: {
               menuItemId: menuItemObjectId,
@@ -567,7 +772,6 @@ router.patch(
         });
       }
 
-      // Load the complete order after updating the item.
       const updatedOrder = await ordersCollection.findOne({
         _id: orderObjectId,
       });
@@ -579,14 +783,11 @@ router.patch(
         });
       }
 
-      // Calculate the overall customer order status
-      // using all vendor-managed items in this order.
       const customerOrderStatus = calculateOrderStatus(
         updatedOrder.items,
         updatedOrder.status
       );
 
-      // Synchronize the global order status.
       if (customerOrderStatus !== updatedOrder.status) {
         await ordersCollection.updateOne(
           { _id: orderObjectId },
@@ -599,7 +800,6 @@ router.patch(
         );
       }
 
-      // Load the final updated order.
       const finalOrder = await ordersCollection.findOne({
         _id: orderObjectId,
       });
@@ -715,8 +915,10 @@ router.patch(
         });
       }
 
+      const orderObjectId = new ObjectId(id);
+
       const result = await db.collection("orders").updateOne(
-        { _id: new ObjectId(id) },
+        { _id: orderObjectId },
         {
           $set: {
             status,
@@ -733,7 +935,7 @@ router.patch(
       }
 
       const updatedOrder = await db.collection("orders").findOne({
-        _id: new ObjectId(id),
+        _id: orderObjectId,
       });
 
       return res.json({
@@ -762,6 +964,13 @@ router.get("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
     const { id } = req.params;
+
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
 
     if (!/^[a-fA-F0-9]{24}$/.test(id)) {
       return res.status(400).json({
