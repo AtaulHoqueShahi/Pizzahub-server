@@ -47,6 +47,7 @@ export function createAuth(db, client) {
   }
 
   const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
+
   const googleClientSecret =
     process.env.GOOGLE_CLIENT_SECRET?.trim();
 
@@ -60,6 +61,12 @@ export function createAuth(db, client) {
     googleClientId && googleClientSecret
   );
 
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL === "1";
+
+  const authBaseURL = process.env.BETTER_AUTH_URL.replace(/\/$/, "");
+
   const clientURL = (
     process.env.CLIENT_URL ||
     "https://pizzahub-tau.vercel.app"
@@ -72,18 +79,32 @@ export function createAuth(db, client) {
 
   if (googleConfigured) {
     console.log("[PizzaHub Auth] Google OAuth configured.");
+
     console.log(
       "[PizzaHub Auth] Google callback:",
-      `${clientURL}/api/auth/callback/google`
+      `${authBaseURL}/api/auth/callback/google`
     );
   }
 
   return betterAuth({
     database: mongodbAdapter(db, { client }),
 
-    baseURL: process.env.BETTER_AUTH_URL,
+    baseURL: authBaseURL,
     secret: process.env.BETTER_AUTH_SECRET,
     trustedOrigins,
+
+    // Cross-origin session cookie configuration
+    advanced: {
+      cookies: {
+        session_token: {
+          attributes: {
+            sameSite: isProduction ? "none" : "lax",
+            secure: isProduction,
+            httpOnly: true,
+          },
+        },
+      },
+    },
 
     ...(googleConfigured
       ? {
@@ -91,7 +112,10 @@ export function createAuth(db, client) {
             google: {
               clientId: googleClientId,
               clientSecret: googleClientSecret,
-              redirectURI: `${clientURL}/api/auth/callback/google`,
+
+              // OAuth callback must reach the Better Auth server
+              redirectURI: `${authBaseURL}/api/auth/callback/google`,
+
               prompt: "select_account",
             },
           },
@@ -121,7 +145,9 @@ export function createAuth(db, client) {
           const transporter = createMailTransporter();
 
           if (!transporter) {
-            throw new Error("SMTP transporter could not be created.");
+            throw new Error(
+              "SMTP transporter could not be created."
+            );
           }
 
           const from =
@@ -135,7 +161,9 @@ export function createAuth(db, client) {
 
           await transporter.verify();
 
-          console.log("[PizzaHub Email] SMTP connection verified.");
+          console.log(
+            "[PizzaHub Email] SMTP connection verified."
+          );
 
           const info = await transporter.sendMail({
             from: `PizzaHub <${from}>`,
