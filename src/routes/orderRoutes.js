@@ -18,15 +18,7 @@ const ORDER_STATUSES = [
   "cancelled",
 ];
 
-const VENDOR_ITEM_STATUSES = [
-  "pending",
-  "confirmed",
-  "preparing",
-  "ready_for_pickup",
-  "out_for_delivery",
-  "delivered",
-  "cancelled",
-];
+const VENDOR_ITEM_STATUSES = [...ORDER_STATUSES];
 
 const STATUS_PRIORITY = {
   pending: 0,
@@ -37,8 +29,6 @@ const STATUS_PRIORITY = {
   delivered: 5,
 };
 
-// Vendor status transition rules.
-// A pending order can only be accepted or rejected once.
 const VENDOR_STATUS_TRANSITIONS = {
   pending: ["confirmed", "cancelled"],
   confirmed: ["preparing"],
@@ -49,7 +39,6 @@ const VENDOR_STATUS_TRANSITIONS = {
   cancelled: [],
 };
 
-// Overall completed/cancelled orders cannot be changed by vendors.
 function isTerminalOrderStatus(status) {
   const normalizedStatus = String(status || "").toLowerCase();
 
@@ -57,6 +46,37 @@ function isTerminalOrderStatus(status) {
     normalizedStatus === "cancelled" ||
     normalizedStatus === "delivered"
   );
+}
+
+// =====================================================
+// VENDOR ID HELPERS
+// Supports String and MongoDB ObjectId
+// =====================================================
+
+function getVendorIdValues(vendorId) {
+  const normalizedId = String(vendorId || "").trim();
+
+  if (!normalizedId) {
+    return [];
+  }
+
+  const values = [normalizedId];
+
+  if (/^[a-fA-F0-9]{24}$/.test(normalizedId)) {
+    values.push(new ObjectId(normalizedId));
+  }
+
+  return values;
+}
+
+function normalizeVendorId(vendorId) {
+  if (vendorId === undefined || vendorId === null) {
+    return null;
+  }
+
+  const normalizedId = String(vendorId).trim();
+
+  return normalizedId || null;
 }
 
 // =====================================================
@@ -176,7 +196,6 @@ function calculateOrderStatus(
     (item) => item.vendorId
   );
 
-  // Preserve status if no vendor-managed items exist.
   if (vendorItems.length === 0) {
     return currentStatus;
   }
@@ -191,12 +210,10 @@ function calculateOrderStatus(
     (status) => status !== "cancelled"
   );
 
-  // All vendor items cancelled.
   if (activeStatuses.length === 0) {
     return "cancelled";
   }
 
-  // The slowest active item determines overall status.
   return activeStatuses.reduce((slowest, current) => {
     return STATUS_PRIORITY[current] <
       STATUS_PRIORITY[slowest]
@@ -210,15 +227,16 @@ function calculateOrderStatus(
 // =====================================================
 
 function formatVendorOrder(order, vendorId) {
-  const vendorItems = order.items.filter(
+  const vendorItems = (order.items || []).filter(
     (item) =>
-      String(item.vendorId) === String(vendorId)
+      String(item.vendorId || "") === String(vendorId)
   );
 
   const vendorSubtotal = Number(
     vendorItems
       .reduce(
-        (total, item) => total + item.lineTotal,
+        (total, item) =>
+          total + Number(item.lineTotal || 0),
         0
       )
       .toFixed(2)
@@ -374,8 +392,7 @@ router.post("/", requireCustomer, async (req, res) => {
       });
     }
 
-    // Prevent duplicate active orders for the same
-    // customer, menu item and delivery date.
+    // Prevent duplicate active orders.
     const existingDuplicateOrder = await db
       .collection("orders")
       .findOne({
@@ -425,6 +442,9 @@ router.post("/", requireCustomer, async (req, res) => {
         });
       }
 
+      // Always store vendorId as a String.
+      const vendorId = normalizeVendorId(menuItem.vendorId);
+
       orderItems.push({
         menuItemId: menuItem._id,
 
@@ -432,10 +452,9 @@ router.post("/", requireCustomer, async (req, res) => {
         category: menuItem.category,
         location: menuItem.location,
 
-        // Ownership always comes from MongoDB.
-        vendorId: menuItem.vendorId || null,
+        vendorId,
 
-        vendorStatus: menuItem.vendorId
+        vendorStatus: vendorId
           ? "pending"
           : null,
 
@@ -497,7 +516,7 @@ router.post("/", requireCustomer, async (req, res) => {
       order,
     });
   } catch (error) {
-    console.error("Create order error:", error.message);
+    console.error("Create order error:", error);
 
     return res.status(500).json({
       success: false,
@@ -531,9 +550,7 @@ router.get("/my", requireCustomer, async (req, res) => {
 
     if (req.query.status) {
       if (
-        !ORDER_STATUSES.includes(
-          String(req.query.status)
-        )
+        !ORDER_STATUSES.includes(String(req.query.status))
       ) {
         return res.status(400).json({
           success: false,
@@ -568,7 +585,7 @@ router.get("/my", requireCustomer, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Customer orders error:", error.message);
+    console.error("Customer orders error:", error);
 
     return res.status(500).json({
       success: false,
@@ -625,8 +642,6 @@ router.patch(
         });
       }
 
-      // Update only if the order is still pending
-      // and belongs to the logged-in customer.
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
@@ -669,7 +684,7 @@ router.patch(
         order: updatedOrder,
       });
     } catch (error) {
-      console.error("Cancel order error:", error.message);
+      console.error("Cancel order error:", error);
 
       return res.status(500).json({
         success: false,
@@ -690,6 +705,7 @@ router.get(
   async (req, res) => {
     try {
       const db = req.app.locals.db;
+      const ordersCollection = db.collection("orders");
 
       const page = Math.max(
         1,
@@ -701,8 +717,19 @@ router.get(
         Math.max(1, Number(req.query.limit) || 10)
       );
 
+      const vendorIdValues = getVendorIdValues(req.user.id);
+
+      if (vendorIdValues.length === 0) {
+        return res.status(401).json({
+          success: false,
+          message: "Vendor account ID is missing",
+        });
+      }
+
       const itemFilter = {
-        vendorId: req.user.id,
+        vendorId: {
+          $in: vendorIdValues,
+        },
       };
 
       if (req.query.status) {
@@ -725,8 +752,6 @@ router.get(
           $elemMatch: itemFilter,
         },
       };
-
-      const ordersCollection = db.collection("orders");
 
       const [orders, totalOrders] = await Promise.all([
         ordersCollection
@@ -754,7 +779,7 @@ router.get(
         },
       });
     } catch (error) {
-      console.error("Vendor orders error:", error.message);
+      console.error("Vendor orders error:", error);
 
       return res.status(500).json({
         success: false,
@@ -767,13 +792,6 @@ router.get(
 // =====================================================
 // VENDOR: UPDATE OWN MENU ITEM ORDER STATUS
 // PATCH /api/orders/vendor/:orderId/items/:menuItemId/status
-//
-// PENDING: ACCEPT OR REJECT ONCE.
-// CONFIRMED -> PREPARING
-// PREPARING -> READY FOR PICKUP
-// READY FOR PICKUP -> OUT FOR DELIVERY
-// OUT FOR DELIVERY -> DELIVERED
-// DELIVERED / CANCELLED: TERMINAL
 // =====================================================
 
 router.patch(
@@ -808,13 +826,23 @@ router.patch(
       const orderObjectId = new ObjectId(orderId);
       const menuItemObjectId = new ObjectId(menuItemId);
 
-      // Find only this vendor's menu item in the order.
+      const vendorIdValues = getVendorIdValues(req.user.id);
+
+      if (vendorIdValues.length === 0) {
+        return res.status(401).json({
+          success: false,
+          message: "Vendor account ID is missing",
+        });
+      }
+
       const existingOrder = await ordersCollection.findOne({
         _id: orderObjectId,
         items: {
           $elemMatch: {
             menuItemId: menuItemObjectId,
-            vendorId: req.user.id,
+            vendorId: {
+              $in: vendorIdValues,
+            },
           },
         },
       });
@@ -826,9 +854,6 @@ router.patch(
         });
       }
 
-      // IMPORTANT:
-      // Stop Vendor updates when the overall order is terminal.
-      // This is checked independently from individual item status.
       const overallStatus = String(
         existingOrder.status || ""
       ).toLowerCase();
@@ -865,7 +890,6 @@ router.patch(
       const allowedNextStatuses =
         VENDOR_STATUS_TRANSITIONS[currentStatus] || [];
 
-      // Reject invalid or repeated transitions.
       if (!allowedNextStatuses.includes(status)) {
         let message;
 
@@ -893,8 +917,6 @@ router.patch(
         });
       }
 
-      // Compare-and-update prevents repeated decisions
-      // and simultaneous stale status updates.
       const statusCondition = vendorItem.vendorStatus
         ? vendorItem.vendorStatus
         : { $in: [null, "pending"] };
@@ -902,15 +924,15 @@ router.patch(
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
-          // Also check the global status in the database update,
-          // to avoid changing an order cancelled after the initial read.
           status: {
             $nin: ["cancelled", "delivered"],
           },
           items: {
             $elemMatch: {
               menuItemId: menuItemObjectId,
-              vendorId: req.user.id,
+              vendorId: {
+                $in: vendorIdValues,
+              },
               vendorStatus: statusCondition,
             },
           },
@@ -931,7 +953,6 @@ router.patch(
         });
       }
 
-      // Load updated order.
       const updatedOrder = await ordersCollection.findOne({
         _id: orderObjectId,
       });
@@ -943,7 +964,6 @@ router.patch(
         });
       }
 
-      // Recheck overall status after update.
       if (isTerminalOrderStatus(updatedOrder.status)) {
         return res.status(409).json({
           success: false,
@@ -954,13 +974,11 @@ router.patch(
         });
       }
 
-      // Calculate customer-facing overall order status.
       const customerOrderStatus = calculateOrderStatus(
         updatedOrder.items,
         updatedOrder.status
       );
 
-      // Synchronize customer order status.
       if (customerOrderStatus !== updatedOrder.status) {
         await ordersCollection.updateOne(
           {
@@ -978,7 +996,6 @@ router.patch(
         );
       }
 
-      // Load final order.
       const finalOrder = await ordersCollection.findOne({
         _id: orderObjectId,
       });
@@ -999,10 +1016,7 @@ router.patch(
         ),
       });
     } catch (error) {
-      console.error(
-        "Vendor order update error:",
-        error.message
-      );
+      console.error("Vendor order update error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1058,7 +1072,7 @@ router.get(
         },
       });
     } catch (error) {
-      console.error("Admin orders error:", error.message);
+      console.error("Admin orders error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1071,9 +1085,6 @@ router.get(
 // =====================================================
 // ADMIN: UPDATE GLOBAL ORDER STATUS
 // PATCH /api/orders/admin/:id/status
-//
-// Admin status changes synchronize all
-// vendor-managed items in the order.
 // =====================================================
 
 router.patch(
@@ -1105,7 +1116,6 @@ router.patch(
 
       const ordersCollection = db.collection("orders");
 
-      // Update global status and vendor item statuses together.
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
@@ -1147,10 +1157,7 @@ router.patch(
         order: updatedOrder,
       });
     } catch (error) {
-      console.error(
-        "Update order status error:",
-        error.message
-      );
+      console.error("Update order status error:", error);
 
       return res.status(500).json({
         success: false,
@@ -1163,7 +1170,6 @@ router.patch(
 // =====================================================
 // CUSTOMER / ADMIN: GET SINGLE ORDER
 // GET /api/orders/:id
-// Keep this route AFTER specific routes.
 // =====================================================
 
 router.get("/:id", async (req, res) => {
@@ -1196,7 +1202,6 @@ router.get("/:id", async (req, res) => {
       });
     }
 
-    // Only the order owner or Admin can view it.
     if (
       req.user.role !== "admin" &&
       order.customerId !== req.user.id
@@ -1212,7 +1217,7 @@ router.get("/:id", async (req, res) => {
       order,
     });
   } catch (error) {
-    console.error("Single order error:", error.message);
+    console.error("Single order error:", error);
 
     return res.status(500).json({
       success: false,
