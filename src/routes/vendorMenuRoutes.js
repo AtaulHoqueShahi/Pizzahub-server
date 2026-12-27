@@ -1,10 +1,15 @@
 
-import express from "express";
-import { ObjectId } from "mongodb";
+const express = require("express");
+const { ObjectId } = require("mongodb");
 
 const router = express.Router();
 
-const getVendorId = (user) => String(user?.id || user?._id || "");
+const getVendorId = (user) =>
+  String(user?.id || user?._id || "");
+
+// =====================================================
+// GET VENDOR MENU
+// =====================================================
 
 router.get("/my", async (req, res) => {
   try {
@@ -17,12 +22,22 @@ router.get("/my", async (req, res) => {
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.json({ success: true, menuItems });
+    return res.json({
+      success: true,
+      menuItems,
+    });
   } catch (error) {
     console.error("Vendor menu fetch failed:", error);
-    res.status(500).json({ message: "Failed to load vendor menu" });
+
+    return res.status(500).json({
+      message: "Failed to load vendor menu",
+    });
   }
 });
+
+// =====================================================
+// CREATE MENU ITEM
+// =====================================================
 
 router.post("/", async (req, res) => {
   try {
@@ -77,7 +92,7 @@ router.post("/", async (req, res) => {
 
     const result = await db.collection("menuItems").insertOne(newItem);
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Menu item submitted for admin approval",
       menuItem: {
@@ -87,9 +102,16 @@ router.post("/", async (req, res) => {
     });
   } catch (error) {
     console.error("Vendor menu creation failed:", error);
-    res.status(500).json({ message: "Failed to create menu item" });
+
+    return res.status(500).json({
+      message: "Failed to create menu item",
+    });
   }
 });
+
+// =====================================================
+// UPDATE MENU AVAILABILITY
+// =====================================================
 
 router.patch("/:id/availability", async (req, res) => {
   try {
@@ -99,7 +121,9 @@ router.patch("/:id/availability", async (req, res) => {
     const { isAvailable } = req.body;
 
     if (!ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid menu item ID" });
+      return res.status(400).json({
+        message: "Invalid menu item ID",
+      });
     }
 
     if (typeof isAvailable !== "boolean") {
@@ -128,7 +152,7 @@ router.patch("/:id/availability", async (req, res) => {
       });
     }
 
-    res.json({
+    return res.json({
       success: true,
       message: isAvailable
         ? "Menu item is now available"
@@ -137,11 +161,17 @@ router.patch("/:id/availability", async (req, res) => {
     });
   } catch (error) {
     console.error("Availability update failed:", error);
-    res.status(500).json({
+
+    return res.status(500).json({
       message: "Failed to update availability",
     });
   }
 });
+
+// =====================================================
+// UPDATE MENU ITEM
+// Updated items go back to pending approval
+// =====================================================
 
 router.patch("/:id", async (req, res) => {
   try {
@@ -150,7 +180,9 @@ router.patch("/:id", async (req, res) => {
     const { id } = req.params;
 
     if (!ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid menu item ID" });
+      return res.status(400).json({
+        message: "Invalid menu item ID",
+      });
     }
 
     const {
@@ -210,15 +242,22 @@ router.patch("/:id", async (req, res) => {
       });
     }
 
-    res.json({
+    return res.json({
       success: true,
       message: "Menu item updated and submitted for approval",
     });
   } catch (error) {
     console.error("Vendor menu update failed:", error);
-    res.status(500).json({ message: "Failed to update menu item" });
+
+    return res.status(500).json({
+      message: "Failed to update menu item",
+    });
   }
 });
+
+// =====================================================
+// DELETE MENU ITEM
+// =====================================================
 
 router.delete("/:id", async (req, res) => {
   try {
@@ -227,7 +266,9 @@ router.delete("/:id", async (req, res) => {
     const { id } = req.params;
 
     if (!ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid menu item ID" });
+      return res.status(400).json({
+        message: "Invalid menu item ID",
+      });
     }
 
     const result = await db.collection("menuItems").deleteOne({
@@ -241,14 +282,17 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
-    res.json({
+    return res.json({
       success: true,
       message: "Menu item deleted successfully",
     });
   } catch (error) {
     console.error("Vendor menu deletion failed:", error);
-    res.status(500).json({ message: "Failed to delete menu item" });
+
+    return res.status(500).json({
+      message: "Failed to delete menu item",
+    });
   }
 });
 
-export default router;
+module.exports = router;

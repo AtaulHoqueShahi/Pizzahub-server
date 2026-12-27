@@ -1,8 +1,13 @@
 
-import express from "express";
-import { ObjectId } from "mongodb";
+const express = require("express");
+const { ObjectId } = require("mongodb");
 
 const router = express.Router();
+
+// =====================================================
+// PUBLIC MENU LIST
+// Search, Category, Location and Price Sorting
+// =====================================================
 
 router.get("/", async (req, res) => {
   try {
@@ -52,18 +57,23 @@ router.get("/", async (req, res) => {
       .sort(sortOption)
       .toArray();
 
-    res.json({
+    return res.json({
       success: true,
       menuItems,
       total: menuItems.length,
     });
   } catch (error) {
     console.error("Menu query failed:", error.message);
-    res.status(500).json({
+
+    return res.status(500).json({
       message: "Failed to load menu items",
     });
   }
 });
+
+// =====================================================
+// PUBLIC MENU ITEM DETAILS
+// =====================================================
 
 router.get("/:id", async (req, res) => {
   try {
@@ -87,16 +97,17 @@ router.get("/:id", async (req, res) => {
       });
     }
 
-    res.json({
+    return res.json({
       success: true,
       menuItem: item,
     });
   } catch (error) {
     console.error("Menu item query failed:", error);
-    res.status(500).json({
+
+    return res.status(500).json({
       message: "Failed to load menu item",
     });
   }
 });
 
-export default router;
+module.exports = router;
