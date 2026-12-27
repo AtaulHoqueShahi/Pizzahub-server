@@ -1,230 +1,203 @@
 
-const express = require("express");
-const { ObjectId } = require("mongodb");
+import express from "express";
+import { ObjectId } from "mongodb";
 
 const router = express.Router();
 
-const MENU_COLLECTION = "menuItems";
-
-function validateMenuData(data) {
-  const {
-    itemName,
-    category,
-    price,
-    location,
-    description,
-    ingredients,
-    imageUrl,
-  } = data;
-
-  if (
-    typeof itemName !== "string" ||
-    itemName.trim().length < 3 ||
-    itemName.trim().length > 80
-  ) {
-    return "Item name must contain 3-80 characters";
-  }
-
-  if (
-    typeof category !== "string" ||
-    category.trim().length < 2 ||
-    category.trim().length > 50
-  ) {
-    return "Please provide a valid category";
-  }
-
-  if (
-    typeof price !== "number" ||
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    price > 100000
-  ) {
-    return "Please provide a valid price";
-  }
-
-  if (
-    typeof location !== "string" ||
-    location.trim().length < 2 ||
-    location.trim().length > 100
-  ) {
-    return "Please provide a valid location";
-  }
-
-  if (
-    typeof description !== "string" ||
-    description.trim().length < 10 ||
-    description.trim().length > 1000
-  ) {
-    return "Description must contain 10-1000 characters";
-  }
-
-  if (
-    !Array.isArray(ingredients) ||
-    ingredients.length < 1 ||
-    ingredients.length > 20 ||
-    ingredients.some(
-      (ingredient) =>
-        typeof ingredient !== "string" ||
-        ingredient.trim().length < 1 ||
-        ingredient.trim().length > 50
-    )
-  ) {
-    return "Provide between 1 and 20 valid ingredients";
-  }
-
-  // ImgBB image is required.
-  if (
-    typeof imageUrl !== "string" ||
-    !imageUrl.trim() ||
-    imageUrl.length > 2048
-  ) {
-    return "Pizza image is required. Please upload an image.";
-  }
-
-  try {
-    const parsedUrl = new URL(imageUrl.trim());
-    const hostname = parsedUrl.hostname.toLowerCase();
-
-    const validHost =
-      hostname === "ibb.co" ||
-      hostname.endsWith(".ibb.co");
-
-    if (
-      parsedUrl.protocol !== "https:" ||
-      !validHost
-    ) {
-      return "Please upload a valid ImgBB image";
-    }
-  } catch {
-    return "Invalid image URL";
-  }
-
-  return null;
-}
-
-function sanitizeMenuData(data) {
-  return {
-    itemName: data.itemName.trim(),
-    category: data.category.trim(),
-    price: data.price,
-    location: data.location.trim(),
-    description: data.description.trim(),
-    ingredients: data.ingredients.map((item) => item.trim()),
-    imageUrl: data.imageUrl.trim(),
-  };
-}
-
-// ==========================================
-// GET: VENDOR'S OWN MENU ITEMS
-// ==========================================
+const getVendorId = (user) => String(user?.id || user?._id || "");
 
 router.get("/my", async (req, res) => {
   try {
     const db = req.app.locals.db;
+    const vendorId = getVendorId(req.user);
 
     const menuItems = await db
-      .collection(MENU_COLLECTION)
-      .find({
-        vendorId: req.user.id,
-      })
+      .collection("menuItems")
+      .find({ vendorId })
       .sort({ createdAt: -1 })
       .toArray();
 
-    return res.json({
-      success: true,
-      total: menuItems.length,
-      menuItems,
-    });
+    res.json({ success: true, menuItems });
   } catch (error) {
-    console.error("Vendor menu query error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to load your menu items",
-    });
+    console.error("Vendor menu fetch failed:", error);
+    res.status(500).json({ message: "Failed to load vendor menu" });
   }
 });
-
-// ==========================================
-// POST: ADD A NEW MENU ITEM
-// ==========================================
 
 router.post("/", async (req, res) => {
   try {
     const db = req.app.locals.db;
+    const vendorId = getVendorId(req.user);
 
-    const validationError = validateMenuData(req.body || {});
+    const {
+      itemName,
+      category,
+      price,
+      location,
+      description,
+      ingredients,
+      imageUrl,
+    } = req.body;
 
-    if (validationError) {
+    if (
+      !itemName ||
+      !category ||
+      price === undefined ||
+      !location ||
+      !description ||
+      !imageUrl
+    ) {
       return res.status(400).json({
-        success: false,
-        message: validationError,
+        message: "Please provide all required menu fields",
       });
     }
 
-    const menuItem = {
-      ...sanitizeMenuData(req.body),
-      vendorId: req.user.id,
+    const numericPrice = Number(price);
+
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      return res.status(400).json({
+        message: "Please provide a valid price",
+      });
+    }
+
+    const newItem = {
+      vendorId,
+      itemName: String(itemName).trim(),
+      category: String(category).trim(),
+      price: numericPrice,
+      location: String(location).trim(),
+      description: String(description).trim(),
+      ingredients: Array.isArray(ingredients) ? ingredients : [],
+      imageUrl: String(imageUrl).trim(),
       status: "pending",
+      isAvailable: true,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
 
-    const result = await db
-      .collection(MENU_COLLECTION)
-      .insertOne(menuItem);
+    const result = await db.collection("menuItems").insertOne(newItem);
 
-    return res.status(201).json({
+    res.status(201).json({
       success: true,
       message: "Menu item submitted for admin approval",
       menuItem: {
-        ...menuItem,
+        ...newItem,
         _id: result.insertedId,
       },
     });
   } catch (error) {
-    console.error("Vendor menu creation error:", error.message);
+    console.error("Vendor menu creation failed:", error);
+    res.status(500).json({ message: "Failed to create menu item" });
+  }
+});
 
-    return res.status(500).json({
-      success: false,
-      message: "Failed to create menu item",
+router.patch("/:id/availability", async (req, res) => {
+  try {
+    const db = req.app.locals.db;
+    const vendorId = getVendorId(req.user);
+    const { id } = req.params;
+    const { isAvailable } = req.body;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid menu item ID" });
+    }
+
+    if (typeof isAvailable !== "boolean") {
+      return res.status(400).json({
+        message: "isAvailable must be true or false",
+      });
+    }
+
+    const result = await db.collection("menuItems").updateOne(
+      {
+        _id: new ObjectId(id),
+        vendorId,
+        status: "approved",
+      },
+      {
+        $set: {
+          isAvailable,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({
+        message: "Approved menu item not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: isAvailable
+        ? "Menu item is now available"
+        : "Menu item is now unavailable",
+      isAvailable,
+    });
+  } catch (error) {
+    console.error("Availability update failed:", error);
+    res.status(500).json({
+      message: "Failed to update availability",
     });
   }
 });
 
-// ==========================================
-// PATCH: UPDATE A VENDOR'S OWN MENU ITEM
-// ==========================================
-
 router.patch("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
+    const vendorId = getVendorId(req.user);
     const { id } = req.params;
 
-    if (!/^[a-fA-F0-9]{24}$/.test(id)) {
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid menu item ID" });
+    }
+
+    const {
+      itemName,
+      category,
+      price,
+      location,
+      description,
+      ingredients,
+      imageUrl,
+    } = req.body;
+
+    if (
+      !itemName ||
+      !category ||
+      price === undefined ||
+      !location ||
+      !description ||
+      !imageUrl
+    ) {
       return res.status(400).json({
-        success: false,
-        message: "Invalid menu item ID",
+        message: "Please provide all required menu fields",
       });
     }
 
-    const validationError = validateMenuData(req.body || {});
+    const numericPrice = Number(price);
 
-    if (validationError) {
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
       return res.status(400).json({
-        success: false,
-        message: validationError,
+        message: "Please provide a valid price",
       });
     }
 
-    const result = await db.collection(MENU_COLLECTION).updateOne(
+    const result = await db.collection("menuItems").updateOne(
       {
         _id: new ObjectId(id),
-        vendorId: req.user.id,
+        vendorId,
       },
       {
         $set: {
-          ...sanitizeMenuData(req.body),
+          itemName: String(itemName).trim(),
+          category: String(category).trim(),
+          price: numericPrice,
+          location: String(location).trim(),
+          description: String(description).trim(),
+          ingredients: Array.isArray(ingredients) ? ingredients : [],
+          imageUrl: String(imageUrl).trim(),
           status: "pending",
           updatedAt: new Date(),
         },
@@ -233,73 +206,49 @@ router.patch("/:id", async (req, res) => {
 
     if (result.matchedCount === 0) {
       return res.status(404).json({
-        success: false,
-        message: "Menu item not found or not owned by you",
+        message: "Menu item not found",
       });
     }
 
-    const updatedItem = await db
-      .collection(MENU_COLLECTION)
-      .findOne({
-        _id: new ObjectId(id),
-        vendorId: req.user.id,
-      });
-
-    return res.json({
+    res.json({
       success: true,
-      message: "Menu item updated and submitted for review",
-      menuItem: updatedItem,
+      message: "Menu item updated and submitted for approval",
     });
   } catch (error) {
-    console.error("Vendor menu update error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to update menu item",
-    });
+    console.error("Vendor menu update failed:", error);
+    res.status(500).json({ message: "Failed to update menu item" });
   }
 });
-
-// ==========================================
-// DELETE: DELETE A VENDOR'S OWN MENU ITEM
-// ==========================================
 
 router.delete("/:id", async (req, res) => {
   try {
     const db = req.app.locals.db;
+    const vendorId = getVendorId(req.user);
     const { id } = req.params;
 
-    if (!/^[a-fA-F0-9]{24}$/.test(id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid menu item ID",
-      });
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid menu item ID" });
     }
 
-    const result = await db.collection(MENU_COLLECTION).deleteOne({
+    const result = await db.collection("menuItems").deleteOne({
       _id: new ObjectId(id),
-      vendorId: req.user.id,
+      vendorId,
     });
 
     if (result.deletedCount === 0) {
       return res.status(404).json({
-        success: false,
-        message: "Menu item not found or not owned by you",
+        message: "Menu item not found",
       });
     }
 
-    return res.json({
+    res.json({
       success: true,
       message: "Menu item deleted successfully",
     });
   } catch (error) {
-    console.error("Vendor menu deletion error:", error.message);
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to delete menu item",
-    });
+    console.error("Vendor menu deletion failed:", error);
+    res.status(500).json({ message: "Failed to delete menu item" });
   }
 });
 
-module.exports = router;
+export default router;
