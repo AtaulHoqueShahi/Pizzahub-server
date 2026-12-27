@@ -1,3 +1,4 @@
+
 const express = require("express");
 const Stripe = require("stripe");
 const { ObjectId } = require("mongodb");
@@ -26,9 +27,10 @@ function getUserObjectId(userId) {
 function getDate(value) {
   if (!value) return null;
 
-  const date = value instanceof Date
-    ? value
-    : new Date(value);
+  const date =
+    value instanceof Date
+      ? value
+      : new Date(value);
 
   return Number.isNaN(date.getTime()) ? null : date;
 }
@@ -45,7 +47,9 @@ function isPremiumActive(user) {
   if (
     !user ||
     user.subscriptionPlan !== "premium" ||
-    !["active", "trialing"].includes(user.subscriptionStatus)
+    !["active", "trialing"].includes(
+      user.subscriptionStatus
+    )
   ) {
     return false;
   }
@@ -263,11 +267,14 @@ router.post("/create-checkout-session", async (req, res) => {
         },
       ],
 
+      // Redirect to the dedicated Payment Success page.
+      // Premium activation still depends on verified webhook events.
       success_url:
-        `${FRONTEND_URL}/dashboard/vendor?subscription=success&session_id={CHECKOUT_SESSION_ID}`,
+        `${FRONTEND_URL}/payment-success`,
 
+      // Redirect to the dedicated Payment Cancel page.
       cancel_url:
-        `${FRONTEND_URL}/dashboard/vendor?subscription=cancelled`,
+        `${FRONTEND_URL}/payment-cancel`,
 
       client_reference_id: req.user.id,
 
