@@ -93,10 +93,20 @@ export function createAuth(db, client) {
     secret: process.env.BETTER_AUTH_SECRET,
     trustedOrigins,
 
-    // Cross-origin session cookie configuration
+    // Cross-origin cookie configuration
     advanced: {
       cookies: {
+        // Normal login session cookie
         session_token: {
+          attributes: {
+            sameSite: isProduction ? "none" : "lax",
+            secure: isProduction,
+            httpOnly: true,
+          },
+        },
+
+        // OAuth state verification cookie
+        state: {
           attributes: {
             sameSite: isProduction ? "none" : "lax",
             secure: isProduction,
@@ -113,7 +123,6 @@ export function createAuth(db, client) {
               clientId: googleClientId,
               clientSecret: googleClientSecret,
 
-              // OAuth callback must reach the Better Auth server
               redirectURI: `${authBaseURL}/api/auth/callback/google`,
 
               prompt: "select_account",
