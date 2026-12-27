@@ -1,4 +1,3 @@
-
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -35,6 +34,18 @@ const STATUS_PRIORITY = {
   ready_for_pickup: 3,
   out_for_delivery: 4,
   delivered: 5,
+};
+
+// Vendor status transition rules.
+// A pending order can only be accepted or rejected once.
+const VENDOR_STATUS_TRANSITIONS = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["preparing"],
+  preparing: ["ready_for_pickup"],
+  ready_for_pickup: ["out_for_delivery"],
+  out_for_delivery: ["delivered"],
+  delivered: [],
+  cancelled: [],
 };
 
 // =====================================================
@@ -745,6 +756,13 @@ router.get(
 // =====================================================
 // VENDOR: UPDATE OWN MENU ITEM ORDER STATUS
 // PATCH /api/orders/vendor/:orderId/items/:menuItemId/status
+//
+// PENDING: ACCEPT OR REJECT ONCE.
+// CONFIRMED -> PREPARING
+// PREPARING -> READY FOR PICKUP
+// READY FOR PICKUP -> OUT FOR DELIVERY
+// OUT FOR DELIVERY -> DELIVERED
+// DELIVERED / CANCELLED: TERMINAL
 // =====================================================
 
 router.patch(
@@ -779,15 +797,88 @@ router.patch(
       const orderObjectId = new ObjectId(orderId);
       const menuItemObjectId = new ObjectId(menuItemId);
 
-      // Only update the menu item owned by this vendor.
+      // Find only this vendor's menu item in the order.
+      const existingOrder = await ordersCollection.findOne({
+        _id: orderObjectId,
+        items: {
+          $elemMatch: {
+            menuItemId: menuItemObjectId,
+            vendorId: req.user.id,
+          },
+        },
+      });
+
+      if (!existingOrder) {
+        return res.status(404).json({
+          success: false,
+          message: "Order or your menu item was not found",
+        });
+      }
+
+      const vendorItem = existingOrder.items.find(
+        (item) =>
+          String(item.menuItemId) === String(menuItemObjectId) &&
+          String(item.vendorId) === String(req.user.id)
+      );
+
+      if (!vendorItem) {
+        return res.status(404).json({
+          success: false,
+          message: "Your menu item was not found in this order",
+        });
+      }
+
+      const currentStatus = VENDOR_ITEM_STATUSES.includes(
+        vendorItem.vendorStatus
+      )
+        ? vendorItem.vendorStatus
+        : "pending";
+
+      const allowedNextStatuses =
+        VENDOR_STATUS_TRANSITIONS[currentStatus] || [];
+
+      // Reject invalid or repeated transitions.
+      if (!allowedNextStatuses.includes(status)) {
+        let message;
+
+        if (currentStatus === "pending") {
+          message =
+            "Pending orders can only be accepted (Confirmed) or rejected (Cancelled). This decision can only be made once.";
+        } else if (
+          currentStatus === "delivered" ||
+          currentStatus === "cancelled"
+        ) {
+          message =
+            `This order is already ${currentStatus} and cannot be changed.`;
+        } else {
+          message =
+            `Invalid status transition. From ${currentStatus}, ` +
+            `the next allowed status is: ` +
+            `${allowedNextStatuses.join(", ") || "none"}.`;
+        }
+
+        return res.status(409).json({
+          success: false,
+          message,
+          currentStatus,
+          allowedNextStatuses,
+        });
+      }
+
+      // Compare-and-update prevents repeated decisions
+      // and simultaneous stale status updates.
+      const statusCondition = vendorItem.vendorStatus
+        ? vendorItem.vendorStatus
+        : { $in: [null, "pending"] };
+
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
-
           items: {
             $elemMatch: {
               menuItemId: menuItemObjectId,
               vendorId: req.user.id,
+              vendorStatus: statusCondition,
             },
           },
         },
@@ -800,9 +891,10 @@ router.patch(
       );
 
       if (result.matchedCount === 0) {
-        return res.status(404).json({
+        return res.status(409).json({
           success: false,
-          message: "Order or your menu item was not found",
+          message:
+            "Order status was changed by another action. Refresh and try again.",
         });
       }
 
@@ -818,7 +910,7 @@ router.patch(
         });
       }
 
-      // Calculate customer-facing overall status.
+      // Calculate customer-facing overall order status.
       const customerOrderStatus = calculateOrderStatus(
         updatedOrder.items,
         updatedOrder.status
@@ -839,6 +931,7 @@ router.patch(
         );
       }
 
+      // Load final order.
       const finalOrder = await ordersCollection.findOne({
         _id: orderObjectId,
       });
@@ -859,7 +952,10 @@ router.patch(
         ),
       });
     } catch (error) {
-      console.error("Vendor order update error:", error.message);
+      console.error(
+        "Vendor order update error:",
+        error.message
+      );
 
       return res.status(500).json({
         success: false,
@@ -929,11 +1025,8 @@ router.get(
 // ADMIN: UPDATE GLOBAL ORDER STATUS
 // PATCH /api/orders/admin/:id/status
 //
-// IMPORTANT FIX:
-// When Admin updates the overall order status,
-// every vendor-managed item receives the same status.
-// This keeps Admin, Vendor and Customer dashboards
-// synchronized.
+// Admin status changes synchronize all
+// vendor-managed items in the order.
 // =====================================================
 
 router.patch(
@@ -965,7 +1058,7 @@ router.patch(
 
       const ordersCollection = db.collection("orders");
 
-      // Update the overall order and all vendor-owned items.
+      // Update global status and vendor item statuses together.
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
@@ -974,8 +1067,6 @@ router.patch(
           $set: {
             status,
             updatedAt: now,
-
-            // Synchronize every vendor-managed item.
             "items.$[vendorItem].vendorStatus": status,
           },
         },
