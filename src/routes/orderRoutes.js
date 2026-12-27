@@ -1,3 +1,4 @@
+
 const express = require("express");
 const { ObjectId } = require("mongodb");
 
@@ -47,6 +48,16 @@ const VENDOR_STATUS_TRANSITIONS = {
   delivered: [],
   cancelled: [],
 };
+
+// Overall completed/cancelled orders cannot be changed by vendors.
+function isTerminalOrderStatus(status) {
+  const normalizedStatus = String(status || "").toLowerCase();
+
+  return (
+    normalizedStatus === "cancelled" ||
+    normalizedStatus === "delivered"
+  );
+}
 
 // =====================================================
 // DATE HELPERS
@@ -815,6 +826,23 @@ router.patch(
         });
       }
 
+      // IMPORTANT:
+      // Stop Vendor updates when the overall order is terminal.
+      // This is checked independently from individual item status.
+      const overallStatus = String(
+        existingOrder.status || ""
+      ).toLowerCase();
+
+      if (isTerminalOrderStatus(overallStatus)) {
+        return res.status(409).json({
+          success: false,
+          message:
+            `This order is already ${overallStatus} and cannot be changed.`,
+          currentStatus: overallStatus,
+          allowedNextStatuses: [],
+        });
+      }
+
       const vendorItem = existingOrder.items.find(
         (item) =>
           String(item.menuItemId) === String(menuItemObjectId) &&
@@ -849,7 +877,7 @@ router.patch(
           currentStatus === "cancelled"
         ) {
           message =
-            `This order is already ${currentStatus} and cannot be changed.`;
+            `This order item is already ${currentStatus} and cannot be changed.`;
         } else {
           message =
             `Invalid status transition. From ${currentStatus}, ` +
@@ -874,6 +902,11 @@ router.patch(
       const result = await ordersCollection.updateOne(
         {
           _id: orderObjectId,
+          // Also check the global status in the database update,
+          // to avoid changing an order cancelled after the initial read.
+          status: {
+            $nin: ["cancelled", "delivered"],
+          },
           items: {
             $elemMatch: {
               menuItemId: menuItemObjectId,
@@ -894,7 +927,7 @@ router.patch(
         return res.status(409).json({
           success: false,
           message:
-            "Order status was changed by another action. Refresh and try again.",
+            "Order status was changed by another action or the order is already completed. Refresh and try again.",
         });
       }
 
@@ -910,6 +943,17 @@ router.patch(
         });
       }
 
+      // Recheck overall status after update.
+      if (isTerminalOrderStatus(updatedOrder.status)) {
+        return res.status(409).json({
+          success: false,
+          message:
+            `This order is already ${updatedOrder.status} and cannot be changed.`,
+          currentStatus: updatedOrder.status,
+          allowedNextStatuses: [],
+        });
+      }
+
       // Calculate customer-facing overall order status.
       const customerOrderStatus = calculateOrderStatus(
         updatedOrder.items,
@@ -921,6 +965,9 @@ router.patch(
         await ordersCollection.updateOne(
           {
             _id: orderObjectId,
+            status: {
+              $nin: ["cancelled", "delivered"],
+            },
           },
           {
             $set: {
