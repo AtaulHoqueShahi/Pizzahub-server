@@ -201,6 +201,11 @@ async function updateVendorSubscription(
     subscriptionPlan: active ? "premium" : "free",
     subscriptionStatus: subscription.status,
     subscriptionExpiresAt: periodEnd,
+    // Reflect a scheduled (period-end) cancellation without
+    // downgrading until Stripe reports the subscription inactive.
+    subscriptionCancelAtPeriodEnd: Boolean(
+      subscription.cancel_at_period_end
+    ),
     stripeCustomerId: getCustomerId(subscription.customer),
     stripeSubscriptionId: subscription.id,
     updatedAt: new Date(),
